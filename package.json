@@ -1,0 +1,13 @@
+{
+  "name": "aero-daily-tracker",
+  "version": "1.0.0",
+  "title": "Aero Daily Tracker",
+  "description": "Frutiger Aero tasarımlı günlük çalışma takibi ve konsept bazlı seri (heatmap) eklentisi.",
+  "main": "index.html",
+  "author": "Local User",
+  "logseq": {
+    "id": "aero-daily-tracker",
+    "title": "Aero Daily Tracker",
+    "icon": "./icon.svg"
+  }
+}

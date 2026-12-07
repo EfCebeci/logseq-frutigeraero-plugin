@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aero Daily Tracker</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="aero-backdrop" class="aero-backdrop"></div>
+
+  <div id="aero-popover" class="aero-popover" role="dialog" aria-modal="true" aria-label="Aero Çalışma Serisi">
+    <div class="aero-gloss-top" aria-hidden="true"></div>
+
+    <!-- Header -->
+    <header class="aero-header">
+      <div class="aero-brand">
+        <div class="aero-logo-orb" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <rect x="3" y="3" width="7" height="7" rx="2" fill="#e6fffd" />
+            <rect x="13" y="3" width="7" height="7" rx="2" fill="#6af2ea" />
+            <rect x="3" y="13" width="7" height="7" rx="2" fill="#6af2ea" />
+            <rect x="13" y="13" width="7" height="7" rx="2" fill="#ffffff" />
+          </svg>
+        </div>
+        <div class="aero-brand-text">
+          <h1>Aero Çalışma Serisi</h1>
+          <span id="aero-subtitle" class="aero-subtitle">Günlük konsept takibi &amp; seri takvimi</span>
+        </div>
+      </div>
+
+      <nav class="aero-tabs" aria-label="Menü sekmeleri">
+        <button type="button" id="tab-btn-streaks" class="aero-tab-btn is-active" data-tab="streaks">
+          Seri &amp; Takvim
+        </button>
+        <button type="button" id="tab-btn-topics" class="aero-tab-btn" data-tab="topics">
+          Konseptler (<span id="tab-topics-count">0/30</span>)
+        </button>
+      </nav>
+
+      <div class="aero-header-actions">
+        <button type="button" id="btn-insert-today" class="aero-pill-action" title="İstersen bugünün Daily sayfasına takip kartını manuel ekle">
+          + Bugünün Daily'si
+        </button>
+        <button type="button" id="btn-close-ui" class="aero-close-btn" title="Kapat (ESC)" aria-label="Kapat">
+          ✕
+        </button>
+      </div>
+    </header>
+
+    <!-- Toast banner inside main UI -->
+    <div id="aero-ui-banner" class="aero-ui-banner" hidden></div>
+
+    <!-- TAB 1: STREAKS & HEATMAP -->
+    <main id="panel-streaks" class="aero-panel">
+      <!-- Search Bar -->
+      <div class="aero-search-wrap">
+        <span class="aero-search-icon" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="8.5" cy="8.5" r="5.5" />
+            <path d="M13 13l4 4" stroke-linecap="round" />
+          </svg>
+        </span>
+        <input
+          type="text"
+          id="topic-search-input"
+          class="aero-search-input"
+          placeholder="Konsept ara... (örn: Algoritma Analizi)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button type="button" id="btn-clear-search" class="aero-search-clear" title="Aramayı temizle" hidden>
+          ✕
+        </button>
+      </div>
+
+      <!-- Quick Pick Concept Pills -->
+      <div id="topic-pills" class="aero-pills-bar" role="listbox" aria-label="Konsept seçimi"></div>
+
+      <!-- Selected Concept Strip -->
+      <div class="aero-selected-strip">
+        <div class="aero-selected-info">
+          <span id="selected-topic-name" class="aero-selected-name">Algoritma Analizi</span>
+          <span id="selected-topic-unit" class="aero-unit-pill">dk</span>
+          <button type="button" id="btn-restore-selected" class="aero-restore-inline-btn" hidden>
+            Arşivde · Tekrar Aktif Et
+          </button>
+        </div>
+        <div class="aero-range-group" role="group" aria-label="Zaman aralığı">
+          <button type="button" class="aero-range-btn" data-range="3">3 Ay</button>
+          <button type="button" class="aero-range-btn is-active" data-range="6">6 Ay</button>
+          <button type="button" class="aero-range-btn" data-range="12">1 Yıl</button>
+        </div>
+      </div>
+
+      <!-- 4 Stat Cards -->
+      <div class="aero-stats-grid">
+        <div class="aero-stat-card">
+          <div class="aero-stat-label">Güncel Seri</div>
+          <div id="stat-current-streak" class="aero-stat-value">0 gün</div>
+        </div>
+        <div class="aero-stat-card">
+          <div class="aero-stat-label">En Uzun Seri</div>
+          <div id="stat-longest-streak" class="aero-stat-value">0 gün</div>
+        </div>
+        <div class="aero-stat-card">
+          <div id="stat-total-amount" class="aero-stat-value-wrap">
+            <span class="aero-stat-label">Toplam Miktar</span>
+            <span class="aero-stat-value">0 dk</span>
+          </div>
+        </div>
+        <div class="aero-stat-card">
+          <div class="aero-stat-label">Çalışılan Gün</div>
+          <div id="stat-total-days" class="aero-stat-value">0 gün</div>
+        </div>
+      </div>
+
+      <!-- Heatmap Glass Box -->
+      <section class="aero-heatmap-card" aria-label="Çalışma serisi ısı haritası">
+        <div class="aero-heatmap-scroll">
+          <div id="heatmap-stage" class="aero-heatmap-stage"></div>
+        </div>
+        <div class="aero-heatmap-footer">
+          <span id="heatmap-range-summary" class="aero-heatmap-summary"></span>
+          <div class="aero-legend" title="Renk açıldıkça ve parladıkça çalışma miktarı artar">
+            <span>Az</span>
+            <span class="aero-cell level-0 is-legend"></span>
+            <span class="aero-cell level-1 is-legend"></span>
+            <span class="aero-cell level-2 is-legend"></span>
+            <span class="aero-cell level-3 is-legend"></span>
+            <span class="aero-cell level-4 is-legend"></span>
+            <span>Çok</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Selected Day Quick Editor -->
+      <section id="day-editor-bar" class="aero-day-editor" hidden>
+        <div class="aero-day-editor-left">
+          <span id="day-editor-date" class="aero-day-editor-date"></span>
+          <span id="day-editor-status" class="aero-day-status-pill" hidden>Çalışıldı.</span>
+        </div>
+        <div class="aero-day-editor-controls">
+          <button type="button" id="btn-day-toggle" class="aero-glossy-btn is-teal">
+            Çalışıldı İşaretle
+          </button>
+          <div id="day-amount-wrap" class="aero-day-amount-wrap">
+            <button type="button" id="btn-day-minus" class="aero-mini-circle">−</button>
+            <input type="number" id="input-day-amount" class="aero-day-input" min="0" step="any" />
+            <span id="day-editor-unit" class="aero-day-unit">dk</span>
+            <button type="button" id="btn-day-plus" class="aero-mini-circle">+</button>
+          </div>
+          <button type="button" id="btn-goto-daily" class="aero-glossy-btn">
+            Daily'ye Git
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 2: CONCEPTS MANAGEMENT -->
+    <main id="panel-topics" class="aero-panel" hidden>
+      <!-- Add Concept Form -->
+      <section class="aero-manage-card">
+        <div class="aero-manage-top">
+          <div>
+            <h2>Yeni Konsept Ekle</h2>
+            <p class="aero-muted">Daily sayfasında takip etmek istediğin ders, konu veya projeleri ekle (maks. 30).</p>
+          </div>
+          <div class="aero-capacity-box">
+            <span id="capacity-label" class="aero-capacity-text">0 / 30 aktif</span>
+            <div class="aero-capacity-track">
+              <div id="capacity-fill" class="aero-capacity-fill" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <form id="form-add-topic" class="aero-add-form">
+          <input
+            type="text"
+            id="new-topic-name"
+            class="aero-form-input is-grow"
+            placeholder="Konsept adı (örn: Algoritma Analizi)"
+            maxlength="80"
+          />
+          <input
+            type="text"
+            id="new-topic-unit"
+            class="aero-form-input is-unit"
+            placeholder="Birim (dk)"
+            value="dk"
+            maxlength="16"
+          />
+          <input
+            type="number"
+            id="new-topic-step"
+            class="aero-form-input is-step"
+            placeholder="Adım"
+            value="15"
+            min="0.5"
+            step="any"
+            title="+ / - artış miktarı"
+          />
+          <button type="submit" id="btn-add-topic" class="aero-glossy-btn is-primary">
+            + Ekle
+          </button>
+        </form>
+
+        <div class="aero-unit-presets">
+          <span>Hızlı birim:</span>
+          <button type="button" class="aero-preset-chip" data-unit="dk" data-step="15">dk (15)</button>
+          <button type="button" class="aero-preset-chip" data-unit="saat" data-step="0.5">saat (0.5)</button>
+          <button type="button" class="aero-preset-chip" data-unit="soru" data-step="10">soru (10)</button>
+          <button type="button" class="aero-preset-chip" data-unit="sayfa" data-step="10">sayfa (10)</button>
+          <button type="button" class="aero-preset-chip" data-unit="oturum" data-step="1">oturum (1)</button>
+        </div>
+      </section>
+
+      <!-- Active Topics List -->
+      <section class="aero-list-section">
+        <div class="aero-section-head">
+          <h3>Aktif Konseptler</h3>
+          <span class="aero-muted-sm">Daily'de bu sırayla görünür</span>
+        </div>
+        <div id="active-topics-list" class="aero-topics-list"></div>
+      </section>
+
+      <!-- Archived Topics Collapsible -->
+      <details id="archived-details" class="aero-archived-details">
+        <summary>
+          Arşivlenen Konseptler (<span id="archived-count">0</span>)
+          <span class="aero-muted-sm">— geçmiş serileri korunur</span>
+        </summary>
+        <div id="archived-topics-list" class="aero-topics-list is-archived"></div>
+      </details>
+
+      <!-- Settings & Backup Footer -->
+      <section class="aero-settings-bar">
+        <div class="aero-settings-left">
+          <label class="aero-switch-label is-toggle">
+            <input type="checkbox" id="chk-workspace-bg" />
+            <span>Logseq arka planı (Sakin Aero)</span>
+          </label>
+          <span class="aero-switch-label">Not kodu: <code>{{renderer :aero-daily}}</code></span>
+        </div>
+        <div class="aero-backup-btns">
+          <button type="button" id="btn-export-json" class="aero-mini-glass-btn">JSON Dışa Aktar</button>
+          <button type="button" id="btn-import-json" class="aero-mini-glass-btn">JSON İçe Aktar</button>
+          <input type="file" id="input-import-file" accept=".json,application/json" hidden />
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Floating Tooltip for Heatmap Cells -->
+  <div id="aero-tooltip" class="aero-tooltip" hidden></div>
+
+  <script src="./lsplugin.user.js"></script>
+  <script src="./store.js"></script>
+  <script src="./aero-bg-inline.js"></script>
+  <script src="./aero-workspace-bg-inline.js"></script>
+  <script src="./daily-widget.css.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
