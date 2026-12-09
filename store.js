@@ -488,19 +488,21 @@
     const candidates = [];
     const sandbox = await readStorage(getSandboxStorage(), STORAGE_FILE);
     if (sandbox.ok && sandbox.text) {
-      candidates.push({ text: sandbox.text, fromFile: true });
+      candidates.push({ text: sandbox.text, source: 'sandbox' });
     }
-    if (!sandbox.ok) {
-      // Fallback to graph-scoped FileStorage filename (never read a shared unscoped file across graphs)
-      const fsr = await readStorage(getFileStorage(), getScopedFileStorageName(currentGraphKey));
-      if (fsr.ok && fsr.text) candidates.push({ text: fsr.text, fromFile: true });
+    // Always check the graph-scoped FileStorage backup as well: sandbox may be
+    // readable while writes previously fell back to FileStorage (never read any
+    // unscoped shared filename across graphs).
+    const fsr = await readStorage(getFileStorage(), getScopedFileStorageName(currentGraphKey));
+    if (fsr.ok && fsr.text) {
+      candidates.push({ text: fsr.text, source: 'file' });
     }
     const localText = readLocalBackup(currentGraphKey);
     if (localText) {
-      candidates.push({ text: localText, fromFile: false });
+      candidates.push({ text: localText, source: 'local' });
     }
 
-    // Newest copy wins (file wins ties, so legacy data without savedAt prefers the file)
+    // Newest copy wins (sandbox > file > local on equal savedAt)
     let best = null;
     candidates.forEach((c) => {
       let parsed = null;
@@ -511,7 +513,7 @@
       }
       if (!parsed) return;
       if (!best || parsed.savedAt > best.data.savedAt) {
-        best = { data: parsed, fromFile: c.fromFile };
+        best = { data: parsed, source: c.source };
       }
     });
 
@@ -522,11 +524,19 @@
     if (best) {
       state = best.data;
       normalizeOrders();
-      const localOk = writeLocalBackup(JSON.stringify(state), currentGraphKey);
-      if (!best.fromFile) {
+      const jsonStr = JSON.stringify(state);
+      const localOk = writeLocalBackup(jsonStr, currentGraphKey);
+      if (best.source === 'local') {
         await persistNow(myGen, currentGraphKey, localOk);
+      } else if (best.source === 'file') {
+        const healedSandbox = await tryWriteText(getSandboxStorage(), STORAGE_FILE, jsonStr);
+        lastPersistStatus = {
+          ok: true,
+          target: healedSandbox ? 'sandbox' : 'file',
+          localBackupOk: localOk
+        };
       } else {
-        lastPersistStatus = { ok: true, target: sandbox.ok ? 'sandbox' : 'file', localBackupOk: localOk };
+        lastPersistStatus = { ok: true, target: 'sandbox', localBackupOk: localOk };
       }
     } else {
       state = createDefaultData();
@@ -591,7 +601,9 @@
   // Cheap & synchronous for the UI: localStorage backup is written immediately,
   // the data file is written once after SAVE_DEBOUNCE_MS of inactivity.
   function save() {
-    state.savedAt = Date.now();
+    const now = Date.now();
+    const prevSavedAt = Number.isFinite(Number(state.savedAt)) ? Number(state.savedAt) : 0;
+    state.savedAt = now > prevSavedAt ? now : prevSavedAt + 1;
     const localOk = writeLocalBackup(JSON.stringify(state), currentGraphKey);
     pendingFlushArgs = { gen: graphGeneration, graphKey: currentGraphKey, localOk };
     if (pendingFlushTimer) clearTimeout(pendingFlushTimer);
