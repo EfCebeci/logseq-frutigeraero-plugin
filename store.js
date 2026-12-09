@@ -17,17 +17,50 @@
     return n < 10 ? '0' + n : String(n);
   }
 
+  function isValidDateKey(dateKey) {
+    if (typeof dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      return false;
+    }
+    const parts = dateKey.split('-').map(Number);
+    const y = parts[0];
+    const m = parts[1];
+    const d = parts[2];
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(y, m - 1, d);
+    return (
+      dt.getFullYear() === y &&
+      dt.getMonth() === m - 1 &&
+      dt.getDate() === d
+    );
+  }
+
   function toDateKey(input) {
-    if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input)) {
+    if (typeof input === 'string' && isValidDateKey(input)) {
       return input;
     }
-    const d = input instanceof Date ? input : new Date(input || Date.now());
+    const d = input instanceof Date
+      ? input
+      : (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input) ? new Date() : new Date(input || Date.now()));
+    if (Number.isNaN(d.getTime())) {
+      const now = new Date();
+      return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    }
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   }
 
   function fromDateKey(dateKey) {
     const parts = String(dateKey).split('-').map(Number);
     return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+  }
+
+  function subtractMonths(dateObj, months) {
+    const firstOfTarget = new Date(dateObj.getFullYear(), dateObj.getMonth() - months, 1);
+    const lastDayOfTarget = new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth() + 1, 0).getDate();
+    return new Date(
+      firstOfTarget.getFullYear(),
+      firstOfTarget.getMonth(),
+      Math.min(dateObj.getDate(), lastDayOfTarget)
+    );
   }
 
   function addDays(dateKey, deltaDays) {
@@ -47,11 +80,12 @@
   function journalDayToDateKey(journalDay) {
     const s = String(journalDay || '').trim();
     if (!/^\d{8}$/.test(s)) return null;
-    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+    const candidate = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+    return isValidDateKey(candidate) ? candidate : null;
   }
 
   function dateKeyToJournalDay(dateKey) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ''))) return null;
+    if (!isValidDateKey(dateKey)) return null;
     return Number(dateKey.replace(/-/g, ''));
   }
 
@@ -97,6 +131,41 @@
     const n = normalizeTr(name);
     if (n.includes(q)) return true;
     return foldAscii(n).includes(foldAscii(q));
+  }
+
+  function sanitizeUnit(rawUnit) {
+    return String(rawUnit || '').trim().slice(0, 16);
+  }
+
+  function formatAmountNum(n) {
+    const rounded = Math.round((Number(n) || 0) * 100) / 100;
+    if (Number.isInteger(rounded)) return String(rounded);
+    return rounded.toFixed(2).replace(/\.?0+$/, '');
+  }
+
+  function buildUnitBreakdown(mapObj, preferredUnit) {
+    const entries = [];
+    Object.keys(mapObj).forEach((u) => {
+      const amt = Math.round((Number(mapObj[u]) || 0) * 100) / 100;
+      if (amt > 0) {
+        entries.push({ unit: u, amount: amt });
+      }
+    });
+    if (preferredUnit) {
+      entries.sort((a, b) => {
+        if (a.unit === preferredUnit && b.unit !== preferredUnit) return -1;
+        if (b.unit === preferredUnit && a.unit !== preferredUnit) return 1;
+        return 0;
+      });
+    }
+    return entries;
+  }
+
+  function formatUnitBreakdown(byUnit, fallbackUnit) {
+    if (!Array.isArray(byUnit) || byUnit.length === 0) {
+      return `0 ${fallbackUnit || 'dk'}`;
+    }
+    return byUnit.map((item) => `${formatAmountNum(item.amount)} ${item.unit}`).join(' + ');
   }
 
   function defaultStepForUnit(unit) {
@@ -207,7 +276,7 @@
           step,
           active,
           order: Number.isFinite(Number(t.order)) ? Number(t.order) : idx,
-          createdAt: /^\d{4}-\d{2}-\d{2}$/.test(String(t.createdAt || ''))
+          createdAt: isValidDateKey(String(t.createdAt || ''))
             ? t.createdAt
             : toDateKey(new Date())
         });
@@ -216,10 +285,13 @@
       return null;
     }
 
+    const topicById = new Map();
+    topics.forEach((t) => topicById.set(t.id, t));
+
     const logs = {};
     if (raw.logs && typeof raw.logs === 'object' && !Array.isArray(raw.logs)) {
       Object.keys(raw.logs).forEach((dateKey) => {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+        if (!isValidDateKey(dateKey)) return;
         const dayObj = raw.logs[dateKey];
         if (!dayObj || typeof dayObj !== 'object' || Array.isArray(dayObj)) return;
         const cleanDay = {};
@@ -233,7 +305,13 @@
           const done = Boolean(entry.done) || safeAmount > 0;
           if (!done && safeAmount <= 0) return;
           // Compact record (no per-entry timestamp) to keep the data file small
-          cleanDay[topicId] = { done: true, amount: safeAmount };
+          const record = { done: true, amount: safeAmount };
+          const topicObj = topicById.get(topicId);
+          const entryUnit = sanitizeUnit(entry.unit);
+          if (entryUnit && (!topicObj || entryUnit !== topicObj.unit)) {
+            record.unit = entryUnit;
+          }
+          cleanDay[topicId] = record;
         });
         if (Object.keys(cleanDay).length > 0) {
           logs[dateKey] = cleanDay;
@@ -570,6 +648,22 @@
     return state.topics.find((t) => t.id === topicId) || null;
   }
 
+  function preserveHistoricalLogUnits(topicId, oldUnit, newUnit) {
+    if (!oldUnit || !newUnit || oldUnit === newUnit) return;
+    Object.keys(state.logs).forEach((dateKey) => {
+      const dayObj = hasOwn(state.logs, dateKey) ? state.logs[dateKey] : null;
+      if (!dayObj || !hasOwn(dayObj, topicId)) return;
+      const entry = dayObj[topicId];
+      if (!entry || typeof entry !== 'object') return;
+      const existingUnit = sanitizeUnit(entry.unit);
+      if (!existingUnit) {
+        entry.unit = oldUnit;
+      } else if (existingUnit === newUnit) {
+        delete entry.unit;
+      }
+    });
+  }
+
   function addTopic({ name, unit, step } = {}) {
     const cleanName = String(name || '').trim().replace(/\s+/g, ' ');
     if (!cleanName) {
@@ -588,7 +682,7 @@
       return { ok: false, error: `En fazla ${MAX_ACTIVE_TOPICS} aktif konsept eklenebilir.` };
     }
 
-    const cleanUnit = String(unit || '').trim().slice(0, 16) || 'dk';
+    const cleanUnit = sanitizeUnit(unit) || 'dk';
     const parsedStep = Number(step);
     const cleanStep = Number.isFinite(parsedStep) && parsedStep > 0
       ? Math.round(parsedStep * 100) / 100
@@ -596,11 +690,13 @@
 
     const archivedMatch = state.topics.find((t) => !t.active && normalizeTr(t.name) === normName);
     if (archivedMatch) {
+      const prevUnit = archivedMatch.unit;
       archivedMatch.name = cleanName.slice(0, 80);
       archivedMatch.unit = cleanUnit;
       archivedMatch.step = cleanStep;
       archivedMatch.active = true;
       archivedMatch.order = activeTopics.length;
+      preserveHistoricalLogUnits(archivedMatch.id, prevUnit, cleanUnit);
       normalizeOrders();
       return { ok: true, restored: true, topic: { ...archivedMatch } };
     }
@@ -637,7 +733,10 @@
       topic.name = cleanName.slice(0, 80);
     }
     if (unit !== undefined) {
-      topic.unit = String(unit || '').trim().slice(0, 16) || 'dk';
+      const prevUnit = topic.unit;
+      const nextUnit = sanitizeUnit(unit) || 'dk';
+      topic.unit = nextUnit;
+      preserveHistoricalLogUnits(topic.id, prevUnit, nextUnit);
     }
     if (step !== undefined) {
       const parsedStep = Number(step);
@@ -703,18 +802,24 @@
   }
 
   function getEntry(dateKey, topicId) {
+    const topic = getTopicById(topicId);
+    const defaultUnit = topic ? topic.unit : 'dk';
+    if (!isValidDateKey(dateKey)) return { done: false, amount: 0, unit: defaultUnit };
     const dayObj = hasOwn(state.logs, dateKey) ? state.logs[dateKey] : null;
     const entry = dayObj && hasOwn(dayObj, topicId) ? dayObj[topicId] : null;
-    if (!entry) return { done: false, amount: 0 };
+    if (!entry) return { done: false, amount: 0, unit: defaultUnit };
     const amount = Number.isFinite(Number(entry.amount)) ? Number(entry.amount) : 0;
     const done = Boolean(entry.done) || amount > 0;
-    return { done, amount };
+    const unit = sanitizeUnit(entry.unit) || defaultUnit;
+    return { done, amount, unit };
   }
 
   function setEntryInternal(dateKey, topicId, done, amount) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return { done: false, amount: 0 };
+    const topic = getTopicById(topicId);
+    const fallbackUnit = topic ? topic.unit : 'dk';
+    if (!isValidDateKey(dateKey)) return { done: false, amount: 0, unit: fallbackUnit };
     // Security: only write logs for real, known topics (no arbitrary/prototype keys)
-    if (!SAFE_ID_RE.test(String(topicId)) || !getTopicById(topicId)) return { done: false, amount: 0 };
+    if (!SAFE_ID_RE.test(String(topicId)) || !topic) return { done: false, amount: 0, unit: fallbackUnit };
     if (!done && amount <= 0) {
       if (hasOwn(state.logs, dateKey)) {
         delete state.logs[dateKey][topicId];
@@ -722,15 +827,21 @@
           delete state.logs[dateKey];
         }
       }
-      return { done: false, amount: 0 };
+      return { done: false, amount: 0, unit: topic.unit };
     }
     if (!hasOwn(state.logs, dateKey)) state.logs[dateKey] = {};
+    const existing = hasOwn(state.logs[dateKey], topicId) ? state.logs[dateKey][topicId] : null;
+    const existingUnit = existing ? sanitizeUnit(existing.unit) : '';
+    const resolvedUnit = existingUnit || topic.unit;
     const record = {
       done: Boolean(done) || amount > 0,
       amount: Math.max(0, amount)
     };
+    if (resolvedUnit !== topic.unit) {
+      record.unit = resolvedUnit;
+    }
     state.logs[dateKey][topicId] = record;
-    return { ...record };
+    return { ...record, unit: resolvedUnit };
   }
 
   function isStudiedOn(dateKey, topicId) {
@@ -760,18 +871,30 @@
 
   // Lightweight totals (no heatmap) — used by the archived list
   function getTopicTotals(topicId) {
+    const topic = getTopicById(topicId);
+    const preferredUnit = topic ? topic.unit : 'dk';
     const todayKey = toDateKey(new Date());
     let totalDays = 0;
     let totalAmount = 0;
+    const byUnitMap = {};
     Object.keys(state.logs).forEach((dateKey) => {
-      if (dateKey > todayKey) return;
+      if (!isValidDateKey(dateKey) || dateKey > todayKey) return;
       const e = getEntry(dateKey, topicId);
       if (e.done || e.amount > 0) {
         totalDays += 1;
         totalAmount += e.amount;
+        if (e.amount > 0) {
+          byUnitMap[e.unit] = (byUnitMap[e.unit] || 0) + e.amount;
+        }
       }
     });
-    return { totalDays, totalAmount: Math.round(totalAmount * 100) / 100 };
+    const byUnit = buildUnitBreakdown(byUnitMap, preferredUnit);
+    return {
+      totalDays,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      byUnit,
+      amountLabel: formatUnitBreakdown(byUnit, preferredUnit)
+    };
   }
 
   function toggleDone(dateKey, topicId) {
@@ -900,21 +1023,29 @@
 
     const isAll = topicId === '__ALL__';
     const topic = isAll ? null : getTopicById(topicId);
+    const preferredUnit = isAll ? 'konsept' : (topic ? topic.unit : 'dk');
     const today = new Date();
     const todayKey = toDateKey(today);
 
-    const rawStart = new Date(today.getFullYear(), today.getMonth() - months, today.getDate());
-    const monOffset = (rawStart.getDay() + 6) % 7; // Monday = 0 .. Sunday = 6
-    rawStart.setDate(rawStart.getDate() - monOffset);
-    const startKey = toDateKey(rawStart);
+    const rangeStartDate = subtractMonths(today, months);
+    const rangeStartKey = toDateKey(rangeStartDate);
+    const monOffset = (rangeStartDate.getDay() + 6) % 7; // Monday = 0 .. Sunday = 6
+    const gridStartDate = new Date(
+      rangeStartDate.getFullYear(),
+      rangeStartDate.getMonth(),
+      rangeStartDate.getDate() - monOffset
+    );
+    const startKey = toDateKey(gridStartDate);
 
     const studiedDates = [];
     const positiveMetrics = [];
+    const positiveMetricsByUnit = {};
+    const totalByUnitMap = {};
     let totalAmount = 0;
     let totalSessions = 0;
 
     Object.keys(state.logs).forEach((dateKey) => {
-      if (dateKey > todayKey) return;
+      if (!isValidDateKey(dateKey) || dateKey > todayKey) return;
       if (isAll) {
         const s = getDaySummaryForAll(dateKey);
         if (s.studied) {
@@ -929,7 +1060,12 @@
           studiedDates.push(dateKey);
           totalSessions += 1;
           totalAmount += e.amount;
-          if (e.amount > 0) positiveMetrics.push(e.amount);
+          if (e.amount > 0) {
+            positiveMetrics.push(e.amount);
+            totalByUnitMap[e.unit] = (totalByUnitMap[e.unit] || 0) + e.amount;
+            if (!hasOwn(positiveMetricsByUnit, e.unit)) positiveMetricsByUnit[e.unit] = [];
+            positiveMetricsByUnit[e.unit].push(e.amount);
+          }
         }
       }
     });
@@ -937,11 +1073,16 @@
     studiedDates.sort();
     const { currentStreak, longestStreak } = computeStreaksFromSortedDates(studiedDates, todayKey);
     const refInfo = computeReferenceMax(positiveMetrics);
+    const refByUnit = {};
+    Object.keys(positiveMetricsByUnit).forEach((u) => {
+      refByUnit[u] = computeReferenceMax(positiveMetricsByUnit[u]);
+    });
 
     const weeks = [];
     const monthLabels = [];
     let rangeAmount = 0;
     let rangeDays = 0;
+    const rangeByUnitMap = {};
     let cursor = startKey;
     let lastLabeledCol = -3;
 
@@ -951,20 +1092,24 @@
       for (let row = 0; row < 7; row++) {
         const cellDateKey = addDays(cursor, row);
         const d = fromDateKey(cellDateKey);
-        if (d.getDate() === 1 && cellDateKey <= todayKey) {
+        const isOutsideBefore = cellDateKey < rangeStartKey;
+        const isFuture = cellDateKey > todayKey;
+        if (!isOutsideBefore && !isFuture && d.getDate() === 1) {
           const colIdx = weeks.length;
           if (colIdx - lastLabeledCol >= 2) {
             labelForCol = MONTHS_SHORT[d.getMonth()] || '';
             lastLabeledCol = colIdx;
           }
         }
-        if (cellDateKey > todayKey) {
+        if (isFuture || isOutsideBefore) {
           week.push({
             dateKey: cellDateKey,
-            future: true,
+            future: isFuture,
+            outsideRange: isOutsideBefore,
             done: false,
             amount: 0,
             count: 0,
+            unit: preferredUnit,
             level: -1,
             dateLabel: formatTurkishDate(cellDateKey)
           });
@@ -977,9 +1122,11 @@
           week.push({
             dateKey: cellDateKey,
             future: false,
+            outsideRange: false,
             done: s.studied,
             amount: s.amount,
             count: s.count,
+            unit: 'konsept',
             level: computeIntensityLevel(s.studied, s.count, refInfo),
             dateLabel: formatTurkishDate(cellDateKey)
           });
@@ -989,23 +1136,31 @@
           if (studied) {
             rangeDays += 1;
             rangeAmount += e.amount;
+            if (e.amount > 0) {
+              rangeByUnitMap[e.unit] = (rangeByUnitMap[e.unit] || 0) + e.amount;
+            }
           }
+          const cellRef = hasOwn(refByUnit, e.unit) ? refByUnit[e.unit] : refInfo;
           week.push({
             dateKey: cellDateKey,
             future: false,
+            outsideRange: false,
             done: studied,
             amount: e.amount,
             count: studied ? 1 : 0,
-            level: computeIntensityLevel(studied, e.amount, refInfo),
+            unit: e.unit,
+            level: computeIntensityLevel(studied, e.amount, cellRef),
             dateLabel: formatTurkishDate(cellDateKey)
           });
         } else {
           week.push({
             dateKey: cellDateKey,
             future: false,
+            outsideRange: false,
             done: false,
             amount: 0,
             count: 0,
+            unit: preferredUnit,
             level: 0,
             dateLabel: formatTurkishDate(cellDateKey)
           });
@@ -1013,11 +1168,11 @@
       }
 
       if (weeks.length === 0 && !labelForCol) {
-        const firstDay = fromDateKey(cursor);
+        const firstVisibleDay = rangeStartDate;
         // Only label col 0 if next month doesn't immediately start on col 1
         const nextWeekStart = fromDateKey(addDays(cursor, 7));
-        if (firstDay.getMonth() === nextWeekStart.getMonth()) {
-          labelForCol = MONTHS_SHORT[firstDay.getMonth()] || '';
+        if (firstVisibleDay.getMonth() === nextWeekStart.getMonth()) {
+          labelForCol = MONTHS_SHORT[firstVisibleDay.getMonth()] || '';
           lastLabeledCol = 0;
         }
       }
@@ -1027,19 +1182,33 @@
       cursor = addDays(cursor, 7);
     }
 
+    const totalByUnit = buildUnitBreakdown(totalByUnitMap, preferredUnit);
+    const rangeByUnit = buildUnitBreakdown(rangeByUnitMap, preferredUnit);
+    const totalAmountLabel = isAll
+      ? `${totalSessions} kayıt`
+      : formatUnitBreakdown(totalByUnit, preferredUnit);
+    const rangeAmountLabel = isAll
+      ? `${rangeAmount} çalışma kaydı`
+      : formatUnitBreakdown(rangeByUnit, preferredUnit);
+
     return {
       isAll,
       topic: topic ? { ...topic } : null,
-      unitLabel: isAll ? 'konsept' : (topic ? topic.unit : 'dk'),
+      unitLabel: preferredUnit,
       todayKey,
+      rangeStartKey,
       rangeMonths: months,
       currentStreak,
       longestStreak,
       totalDays: studiedDates.length,
       totalAmount: Math.round(totalAmount * 100) / 100,
+      totalByUnit,
+      totalAmountLabel,
       totalSessions,
       rangeDays,
       rangeAmount: Math.round(rangeAmount * 100) / 100,
+      rangeByUnit,
+      rangeAmountLabel,
       refMax: refInfo.refMax,
       weeks,
       monthLabels
@@ -1117,6 +1286,7 @@
     MONTHS_SHORT,
     MONTHS_FULL,
     DAYS_SHORT_MON,
+    isValidDateKey,
     toDateKey,
     fromDateKey,
     addDays,

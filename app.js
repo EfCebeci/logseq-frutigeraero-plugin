@@ -171,7 +171,7 @@
                 data-date="${escapeHtml(dateKey)}"
                 data-topic-id="${escapeHtml(topic.id)}"
               />
-              <span class="aero-unit-text">${escapeHtml(topic.unit)}</span>
+              <span class="aero-unit-text">${escapeHtml(entry.unit || topic.unit)}</span>
               <button
                 type="button"
                 class="aero-step-btn"
@@ -289,13 +289,21 @@
     });
   }
 
-  function treeContainsAeroMacro(blocks) {
+  function treeContainsAeroMacro(blocks, targetDateKey) {
     if (!Array.isArray(blocks)) return false;
+    const macroRe = /\{\{\s*renderer\s+:?aero-daily(?:\s*,\s*([^}\r\n]*))?\s*\}\}/gi;
     for (const blk of blocks) {
-      if (blk && typeof blk.content === 'string' && /\{\{\s*renderer\s+:aero-daily/i.test(blk.content)) {
-        return true;
+      if (blk && typeof blk.content === 'string') {
+        macroRe.lastIndex = 0;
+        let m;
+        while ((m = macroRe.exec(blk.content)) !== null) {
+          const argDate = String(m[1] || '').trim();
+          if (!targetDateKey || !argDate || argDate === targetDateKey) {
+            return true;
+          }
+        }
       }
-      if (blk && Array.isArray(blk.children) && treeContainsAeroMacro(blk.children)) {
+      if (blk && Array.isArray(blk.children) && treeContainsAeroMacro(blk.children, targetDateKey)) {
         return true;
       }
     }
@@ -334,7 +342,7 @@
         }
 
         const blocks = await logseq.Editor.getPageBlocksTree(pageName);
-        if (treeContainsAeroMacro(blocks)) {
+        if (treeContainsAeroMacro(blocks, todayKey)) {
           return { ok: true, alreadyExists: true, pageName };
         }
 
@@ -499,7 +507,7 @@
     } else if (isAll) {
       infoSpan.textContent = `Çalışıldı. · ${cellData.count} konsept${cellData.amount > 0 ? ` (${formatNumber(cellData.amount)} birim)` : ''}`;
     } else if (cellData.amount > 0) {
-      infoSpan.textContent = `Çalışıldı. · ${formatNumber(cellData.amount)} ${unitLabel}`;
+      infoSpan.textContent = `Çalışıldı. · ${formatNumber(cellData.amount)} ${cellData.unit || unitLabel}`;
     } else {
       infoSpan.textContent = 'Çalışıldı.';
     }
@@ -604,12 +612,12 @@
     dom.statLongestStreak.textContent = `${stats.longestStreak} gün`;
     dom.statTotalAmount.innerHTML = stats.isAll
       ? `<span class="aero-stat-label">Toplam Oturum</span><span class="aero-stat-value">${stats.totalSessions} kayıt</span>`
-      : `<span class="aero-stat-label">Toplam Miktar</span><span class="aero-stat-value">${formatNumber(stats.totalAmount)} ${escapeHtml(stats.unitLabel)}</span>`;
+      : `<span class="aero-stat-label">Toplam Miktar</span><span class="aero-stat-value">${escapeHtml(stats.totalAmountLabel)}</span>`;
     dom.statTotalDays.textContent = `${stats.totalDays} gün`;
 
     dom.heatmapRangeSummary.textContent = stats.isAll
       ? `Son ${stats.rangeMonths} ayda ${stats.rangeDays} aktif gün · ${stats.rangeAmount} çalışma kaydı`
-      : `Son ${stats.rangeMonths} ayda ${stats.rangeDays} gün · ${formatNumber(stats.rangeAmount)} ${stats.unitLabel}`;
+      : `Son ${stats.rangeMonths} ayda ${stats.rangeDays} gün · ${stats.rangeAmountLabel}`;
 
     const cellSize = uiState.rangeMonths >= 12 ? 12 : (uiState.rangeMonths <= 3 ? 19 : 16);
     const cellGap = uiState.rangeMonths >= 12 ? 3 : (uiState.rangeMonths <= 3 ? 5 : 4.5);
@@ -645,8 +653,9 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'aero-cell';
-        if (cell.future) {
+        if (cell.future || cell.outsideRange) {
           btn.classList.add('is-future');
+          if (cell.outsideRange) btn.classList.add('is-outside-range');
           btn.disabled = true;
           btn.tabIndex = -1;
         } else {
@@ -723,7 +732,7 @@
     dom.btnDayToggle.textContent = isDone ? 'İşareti Kaldır' : 'Çalışıldı İşaretle';
     dom.inputDayAmount.value = entry.amount > 0 ? formatNumber(entry.amount) : '';
     dom.inputDayAmount.placeholder = '0';
-    dom.dayEditorUnit.textContent = topic.unit;
+    dom.dayEditorUnit.textContent = entry.unit || topic.unit;
   }
 
   function renderTopicsTab() {
@@ -943,7 +952,7 @@
         const totals = AeroStore.getTopicTotals(topic.id);
         const meta = document.createElement('span');
         meta.className = 'aero-manage-meta';
-        meta.textContent = `${totals.totalDays} gün · ${formatNumber(totals.totalAmount)} ${topic.unit}`;
+        meta.textContent = `${totals.totalDays} gün · ${totals.amountLabel}`;
 
         main.appendChild(name);
         main.appendChild(meta);
@@ -1348,7 +1357,7 @@
 
     async toggleTopic(e) {
       const ds = (e && e.dataset) || {};
-      if (!ds.date || !ds.topicId) return;
+      if (!AeroStore.isValidDateKey(ds.date) || !ds.topicId) return;
       AeroStore.toggleDone(ds.date, ds.topicId);
       await AeroStore.save();
       await refreshAllDailySlots();
@@ -1357,7 +1366,7 @@
 
     async stepTopicAmount(e) {
       const ds = (e && e.dataset) || {};
-      if (!ds.date || !ds.topicId) return;
+      if (!AeroStore.isValidDateKey(ds.date) || !ds.topicId) return;
       const delta = Number(ds.delta) || 0;
       AeroStore.stepAmount(ds.date, ds.topicId, delta);
       await AeroStore.save();
@@ -1367,7 +1376,7 @@
 
     async changeTopicAmount(e) {
       const ds = (e && e.dataset) || {};
-      if (!ds.date || !ds.topicId) return;
+      if (!AeroStore.isValidDateKey(ds.date) || !ds.topicId) return;
       AeroStore.setAmount(ds.date, ds.topicId, e.value);
       await AeroStore.save();
       await refreshAllDailySlots();
@@ -1507,7 +1516,7 @@
         if (rawType !== ':aero-daily' && rawType !== 'aero-daily') return;
 
         let dateKey = String(args[1] || '').trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+        if (!AeroStore.isValidDateKey(dateKey)) {
           dateKey = null;
           try {
             const blk = payload && payload.uuid ? await logseq.Editor.getBlock(payload.uuid) : null;
@@ -1518,7 +1527,7 @@
             }
           } catch (_) {}
         }
-        if (!dateKey) dateKey = AeroStore.toDateKey(new Date());
+        if (!AeroStore.isValidDateKey(dateKey)) dateKey = AeroStore.toDateKey(new Date());
 
         activeSlots.set(slot, { slot, dateKey, uuid: payload && payload.uuid });
         renderDailySlot(slot, dateKey);
