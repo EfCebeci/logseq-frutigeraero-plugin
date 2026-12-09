@@ -17,6 +17,8 @@
   let ensuringPromise = null;
   let bannerTimer = null;
   let preferredDateFormat = 'MMM do, yyyy';
+  let pendingImportText = null;
+  let lastPersistErrorNotified = false;
 
   function escapeHtml(str) {
     return String(str == null ? '' : str)
@@ -436,6 +438,10 @@
     dom.archivedCount = document.getElementById('archived-count');
     dom.archivedTopicsList = document.getElementById('archived-topics-list');
     dom.chkWorkspaceBg = document.getElementById('chk-workspace-bg');
+    dom.importConfirmBox = document.getElementById('import-confirm-box');
+    dom.importConfirmText = document.getElementById('import-confirm-text');
+    dom.btnConfirmImport = document.getElementById('btn-confirm-import');
+    dom.btnCancelImport = document.getElementById('btn-cancel-import');
     dom.btnExportJson = document.getElementById('btn-export-json');
     dom.btnImportJson = document.getElementById('btn-import-json');
     dom.inputImportFile = document.getElementById('input-import-file');
@@ -1212,22 +1218,30 @@
     });
 
     dom.btnImportJson.addEventListener('click', () => {
+      clearPendingImport();
       dom.inputImportFile.value = '';
       dom.inputImportFile.click();
     });
 
-    dom.inputImportFile.addEventListener('change', async () => {
-      const file = dom.inputImportFile.files && dom.inputImportFile.files[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const res = AeroStore.importJson(text);
+    if (dom.btnCancelImport) {
+      dom.btnCancelImport.addEventListener('click', () => {
+        clearPendingImport();
+        showUiBanner('İçe aktarma iptal edildi.');
+      });
+    }
+
+    if (dom.btnConfirmImport) {
+      dom.btnConfirmImport.addEventListener('click', async () => {
+        if (!pendingImportText) return;
+        const textToImport = pendingImportText;
+        clearPendingImport();
+        const res = AeroStore.importJson(textToImport);
         if (!res.ok) {
           showUiBanner(res.error, true);
           return;
         }
         AeroStore.save();
-        await AeroStore.flush();
+        const flushRes = await AeroStore.flush();
         const importedSettings = AeroStore.getSettings();
         uiState.rangeMonths = importedSettings.defaultRangeMonths;
         applyWorkspaceBg(importedSettings.workspaceAeroBg);
@@ -1235,11 +1249,57 @@
         ensureValidSelectedTopic();
         renderMainUI();
         refreshAllDailySlots();
-        showUiBanner(`Yedek başarıyla yüklendi (${res.topicsCount} konsept).`);
+
+        if (flushRes && flushRes.ok) {
+          showUiBanner(
+            `Yedek başarıyla yüklendi (${res.topicsCount} konsept, ${res.logEntriesCount} günlük kayıt).`
+          );
+        } else if (flushRes && flushRes.target === 'local-only') {
+          showUiBanner(
+            `Yedek yüklendi (${res.topicsCount} konsept), ancak graph dosyasına yazılamadı — yalnızca yerel önbellekte tutuldu.`,
+            true
+          );
+        } else {
+          showUiBanner(
+            'Yedek belleğe yüklendi ancak diske ve yerel önbelleğe kaydedilemedi!',
+            true
+          );
+        }
+      });
+    }
+
+    dom.inputImportFile.addEventListener('change', async () => {
+      const file = dom.inputImportFile.files && dom.inputImportFile.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const preview = AeroStore.previewImport(text);
+        if (!preview.ok) {
+          clearPendingImport();
+          showUiBanner(preview.error, true);
+          return;
+        }
+        pendingImportText = text;
+        const inc = preview.incoming;
+        const cur = preview.current;
+        if (dom.importConfirmText && dom.importConfirmBox) {
+          dom.importConfirmText.textContent =
+            `Yedek önizlemesi: ${inc.topicsCount} konsept (${inc.activeTopicsCount} aktif, ${inc.archivedTopicsCount} arşiv) ve ` +
+            `${inc.logEntriesCount} günlük kayıt (${inc.logDaysCount} gün) yüklenecek. ` +
+            `Mevcut ${cur.topicsCount} konsept / ${cur.logEntriesCount} kayıt üzerine yazılır.`;
+          dom.importConfirmBox.hidden = false;
+        }
       } catch (_) {
+        clearPendingImport();
         showUiBanner('Dosya okunamadı.', true);
       }
     });
+  }
+
+  function clearPendingImport() {
+    pendingImportText = null;
+    if (dom.importConfirmBox) dom.importConfirmBox.hidden = true;
+    if (dom.importConfirmText) dom.importConfirmText.textContent = '';
   }
 
   // ===== LOGSEQ USER MODEL (CALLED FROM DAILY WIDGET & TOOLBAR) =====
@@ -1391,6 +1451,25 @@
     logseq.provideStyle({ key: 'aero-daily-widget', style: window.AERO_DAILY_CSS });
     logseq.provideModel(userModel);
 
+    AeroStore.onPersistStatus((status) => {
+      if (!status || status.target === 'stale') return;
+      if (status.ok) {
+        lastPersistErrorNotified = false;
+        return;
+      }
+      if (!lastPersistErrorNotified) {
+        lastPersistErrorNotified = true;
+        const msg = status.target === 'local-only'
+          ? 'Aero Daily: Değişiklikler graph dosyasına yazılamadı (yalnızca yerel önbellekte tutuldu).'
+          : 'Aero Daily: Değişiklikler kaydedilemedi!';
+        if (logseq.isMainUIVisible) {
+          showUiBanner(msg, true);
+        } else {
+          try { logseq.UI.showMsg(msg, 'warning'); } catch (_) {}
+        }
+      }
+    });
+
     await AeroStore.load();
     await refreshPreferredDateFormat();
     const loadedSettings = AeroStore.getSettings();
@@ -1450,6 +1529,8 @@
 
     logseq.App.onCurrentGraphChanged(async () => {
       activeSlots.clear();
+      clearPendingImport();
+      lastPersistErrorNotified = false;
       await AeroStore.load();
       await refreshPreferredDateFormat();
       uiState.selectedTopicId = null;
@@ -1474,6 +1555,7 @@
         ensureValidSelectedTopic();
         renderMainUI();
       } else {
+        clearPendingImport();
         hideTooltip();
       }
     });

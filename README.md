@@ -2,7 +2,7 @@
 
 Frutiger Aero estetiğinde, **%100 çevrimdışı (offline)** çalışan Logseq günlük çalışma takibi, konsept bazlı seri takvimi (heatmap) ve isteğe bağlı sakin çalışma alanı arka planı eklentisi.
 
-> **100% Offline & Local:** No external network requests, no analytics, no telemetry. All data stays strictly inside your own Logseq graph storage (`assets/storages/aero-daily-tracker/aero-daily-data.json`).
+> **100% Offline & Local:** No external network requests, no analytics, no telemetry. All data stays strictly on your own device using graph-isolated local storage (see *Privacy & Storage* below).
 
 ![Aero Çalışma Serisi Menüsü](screenshots/streak-menu.png)
 
@@ -25,7 +25,7 @@ Frutiger Aero estetiğinde, **%100 çevrimdışı (offline)** çalışan Logseq 
   - **Konseptler** sekmesinin altındaki **Logseq arka planı (Sakin Aero)** kutucuğundan tek tıkla açılıp kapatılabilir.
 - **Arşiv & Yedekleme:**
   - Günlük listeden çıkardığın konseptlerin geçmiş kayıtları arşivde korunur.
-  - Tek tıkla **JSON Dışa Aktar / İçe Aktar** ile yerel yedek alabilirsin.
+  - **JSON Dışa Aktar / İçe Aktar** ile yerel yedek alabilir; içe aktarma öncesinde şema doğrulaması ve mevcut/gelen kayıt sayısı önizlemesiyle onay vererek güvenle geri yükleyebilirsin.
 
 ## Kurulum / Installation (No Build Required)
 1. Bu depoyu **Code → Download ZIP** diyerek indir ve bir klasöre çıkar *(veya `git clone` ile indir)*.
@@ -34,10 +34,13 @@ Frutiger Aero estetiğinde, **%100 çevrimdışı (offline)** çalışan Logseq 
 4. **Load unpacked plugin** butonuna tıkla ve indirdiğin klasörü seç.
 5. *(İsteğe bağlı)* Sağ üstteki yapboz (`🧩`) menüsünden **Aero Daily Tracker** ikonunu sabitleyerek (pin) doğrudan araç çubuğunda kullanabilirsin.
 
-## Gizlilik & Güvenlik / Privacy & Security
+## Gizlilik, Depolama & Güvenlik / Privacy, Storage & Security
 - Harici sunucu, CDN, font veya telemetri bağlantısı yoktur (`fetch`, `XMLHttpRequest`, `WebSocket` kullanılmaz).
-- Tüm görseller ve Logseq eklenti SDK'sı (`lsplugin.user.js`) yerel olarak paketlenmiştir.
-- Kullanıcı verileri yalnızca kendi bilgisayarındaki Logseq graph klasöründe saklanır.
+- Tüm görseller ve Logseq eklenti SDK'sı (`lsplugin.user.js`, `@logseq/libs@0.3.6` / DOMPurify `3.4.18`) yerel olarak paketlenmiştir.
+- **Veri Depolama Katmanları (Tamamı Yerel & Graph Bazlı İzole):**
+  1. **Birincil Graph Deposu (`Assets.makeSandboxStorage`):** Veriler öncelikle aktif Logseq graph klasöründeki `assets/storages/aero-daily-tracker/aero-daily-data.json` dosyasına yazılır.
+  2. **Yerel Tarayıcı Yedeği (`localStorage`):** Ani kapanma veya hızlı graph geçişlerinde veri kaybını önlemek için her kayıtta Logseq'in yerel `localStorage` alanına, graph yoluna özel hash'lenmiş bir anahtarla (`aero-daily-tracker-v2:<graph-hash>`) kopya yazılır.
+  3. **Hata Durumu Yedek Dosya Deposu (`FileStorage`):** Yalnızca graph sandbox depolamasına erişilemediğinde veya yazma başarısız olduğunda, Logseq'in yerel eklenti depolama dizininde yine graph yoluna özel hash'lenmiş ayrı bir dosya (`aero-daily-data-<graph-hash>.json`) kullanılır. Farklı graph'lar aynı dosyayı veya anahtarı paylaşmaz; dosya yazımı tamamen başarısız olursa eklenti kullanıcıyı açıkça uyarır.
 
 ## Lisans / License
 Bu proje [MIT Lisansı](LICENSE) ile lisanslanmıştır. Paket içinde yer alan `lsplugin.user.js` dosyasına ait üçüncü parti lisans bilgisi [lsplugin.user.js.LICENSE.txt](lsplugin.user.js.LICENSE.txt) dosyasında yer alır.

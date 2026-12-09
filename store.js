@@ -140,9 +140,16 @@
     return Math.round(num * 100) / 100;
   }
 
-  function validateAndNormalizeData(raw) {
+  function validateAndNormalizeData(raw, opts) {
+    const strictImport = Boolean(opts && opts.strictImport);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return null;
+    }
+    if (strictImport) {
+      if (Number(raw.version) !== DATA_VERSION) return null;
+      if (!raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings)) return null;
+      if (!Array.isArray(raw.topics)) return null;
+      if (!raw.logs || typeof raw.logs !== 'object' || Array.isArray(raw.logs)) return null;
     }
     const base = createDefaultData();
     const rawSettings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
@@ -247,21 +254,42 @@
 
   let state = createDefaultData();
   let currentGraphKey = 'default';
-  let saveQueue = Promise.resolve();
+  let saveQueue = Promise.resolve({ ok: true, target: 'init', localBackupOk: false });
   let graphGeneration = 0; // bumped on every load() (graph switch) to invalidate stale writes
   let pendingFlushTimer = null;
-  let pendingFlushArgs = null; // { gen, graphKey } captured at save() time
+  let pendingFlushArgs = null; // { gen, graphKey, localOk } captured at save() time
+  let lastPersistStatus = { ok: true, target: 'init', localBackupOk: false };
+  const persistListeners = new Set();
 
-  function getLocalStorageKey() {
-    return `aero-daily-tracker-v1:${currentGraphKey}`;
+  function hashGraphKey(input) {
+    const str = String(input || 'default');
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= ch + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0'));
   }
 
-  async function readCurrentGraphName() {
+  function getLocalStorageKey(graphKey) {
+    return `aero-daily-tracker-v2:${hashGraphKey(graphKey || currentGraphKey)}`;
+  }
+
+  function getScopedFileStorageName(graphKey) {
+    return `aero-daily-data-${hashGraphKey(graphKey || currentGraphKey)}.json`;
+  }
+
+  async function readCurrentGraphId() {
     try {
       if (global.logseq && global.logseq.App && typeof global.logseq.App.getCurrentGraph === 'function') {
         const g = await global.logseq.App.getCurrentGraph();
-        if (g && (g.name || g.path || g.url)) {
-          return String(g.name || g.path || g.url);
+        // Prefer full path / url over display name so two graphs with the same name stay isolated
+        if (g && (g.path || g.url || g.name)) {
+          return String(g.path || g.url || g.name);
         }
       }
     } catch (_) {
@@ -271,8 +299,27 @@
   }
 
   async function resolveGraphKey() {
-    currentGraphKey = await readCurrentGraphName();
+    currentGraphKey = await readCurrentGraphId();
     return currentGraphKey;
+  }
+
+  function notifyPersistStatus(status) {
+    lastPersistStatus = status;
+    persistListeners.forEach((fn) => {
+      try {
+        fn(status);
+      } catch (_) {}
+    });
+  }
+
+  function onPersistStatus(fn) {
+    if (typeof fn !== 'function') return () => {};
+    persistListeners.add(fn);
+    return () => persistListeners.delete(fn);
+  }
+
+  function getLastPersistStatus() {
+    return { ...lastPersistStatus };
   }
 
   function getSandboxStorage() {
@@ -297,21 +344,22 @@
     return null;
   }
 
-  function readLocalBackup() {
+  function readLocalBackup(graphKey) {
     try {
       if (!global.localStorage) return null;
-      return global.localStorage.getItem(getLocalStorageKey());
+      return global.localStorage.getItem(getLocalStorageKey(graphKey));
     } catch (_) {
       return null;
     }
   }
 
-  function writeLocalBackup(jsonStr) {
+  function writeLocalBackup(jsonStr, graphKey) {
     try {
-      if (!global.localStorage) return;
-      global.localStorage.setItem(getLocalStorageKey(), jsonStr);
+      if (!global.localStorage) return false;
+      global.localStorage.setItem(getLocalStorageKey(graphKey), jsonStr);
+      return true;
     } catch (_) {
-      // ignore
+      return false;
     }
   }
 
@@ -365,12 +413,11 @@
       candidates.push({ text: sandbox.text, fromFile: true });
     }
     if (!sandbox.ok) {
-      // Plugin-global FileStorage is NOT graph-scoped: only use it when the graph
-      // sandbox storage is unavailable, otherwise another graph's data could leak in.
-      const fsr = await readStorage(getFileStorage(), STORAGE_FILE);
+      // Fallback to graph-scoped FileStorage filename (never read a shared unscoped file across graphs)
+      const fsr = await readStorage(getFileStorage(), getScopedFileStorageName(currentGraphKey));
       if (fsr.ok && fsr.text) candidates.push({ text: fsr.text, fromFile: true });
     }
-    const localText = readLocalBackup();
+    const localText = readLocalBackup(currentGraphKey);
     if (localText) {
       candidates.push({ text: localText, fromFile: false });
     }
@@ -397,9 +444,11 @@
     if (best) {
       state = best.data;
       normalizeOrders();
-      writeLocalBackup(JSON.stringify(state));
+      const localOk = writeLocalBackup(JSON.stringify(state), currentGraphKey);
       if (!best.fromFile) {
-        await persistNow(myGen, currentGraphKey);
+        await persistNow(myGen, currentGraphKey, localOk);
+      } else {
+        lastPersistStatus = { ok: true, target: sandbox.ok ? 'sandbox' : 'file', localBackupOk: localOk };
       }
     } else {
       state = createDefaultData();
@@ -410,18 +459,36 @@
     return state;
   }
 
-  async function persistNow(gen, graphKey) {
-    if (gen !== graphGeneration) return false;
+  async function persistNow(gen, graphKey, localOk) {
+    if (gen !== graphGeneration) {
+      return { ok: false, target: 'stale', localBackupOk: Boolean(localOk) };
+    }
     // Re-check the host graph right before writing: the graph may have switched
     // before our onCurrentGraphChanged handler ran.
-    const hostGraph = await readCurrentGraphName();
-    if (hostGraph !== graphKey || gen !== graphGeneration) return false;
+    const hostGraph = await readCurrentGraphId();
+    if (hostGraph !== graphKey || gen !== graphGeneration) {
+      return { ok: false, target: 'stale', localBackupOk: Boolean(localOk) };
+    }
     const jsonStr = JSON.stringify(state); // compact: ~40% smaller than pretty-printed
     const sandboxOk = await tryWriteText(getSandboxStorage(), STORAGE_FILE, jsonStr);
-    if (!sandboxOk) {
-      await tryWriteText(getFileStorage(), STORAGE_FILE, jsonStr);
+    if (sandboxOk) {
+      const res = { ok: true, target: 'sandbox', localBackupOk: Boolean(localOk) };
+      notifyPersistStatus(res);
+      return res;
     }
-    return true;
+    const fileOk = await tryWriteText(getFileStorage(), getScopedFileStorageName(graphKey), jsonStr);
+    if (fileOk) {
+      const res = { ok: true, target: 'file', localBackupOk: Boolean(localOk) };
+      notifyPersistStatus(res);
+      return res;
+    }
+    const failRes = {
+      ok: false,
+      target: localOk ? 'local-only' : 'none',
+      localBackupOk: Boolean(localOk)
+    };
+    notifyPersistStatus(failRes);
+    return failRes;
   }
 
   function startFlush() {
@@ -430,12 +497,16 @@
       pendingFlushTimer = null;
     }
     if (!pendingFlushArgs) return saveQueue;
-    const { gen, graphKey } = pendingFlushArgs;
+    const { gen, graphKey, localOk } = pendingFlushArgs;
     pendingFlushArgs = null;
     saveQueue = saveQueue
-      .catch(() => {})
-      .then(() => persistNow(gen, graphKey))
-      .catch(() => false);
+      .catch(() => ({ ok: false, target: 'none', localBackupOk: false }))
+      .then(() => persistNow(gen, graphKey, localOk))
+      .catch(() => {
+        const failRes = { ok: false, target: localOk ? 'local-only' : 'none', localBackupOk: Boolean(localOk) };
+        notifyPersistStatus(failRes);
+        return failRes;
+      });
     return saveQueue;
   }
 
@@ -443,16 +514,16 @@
   // the data file is written once after SAVE_DEBOUNCE_MS of inactivity.
   function save() {
     state.savedAt = Date.now();
-    writeLocalBackup(JSON.stringify(state));
-    pendingFlushArgs = { gen: graphGeneration, graphKey: currentGraphKey };
+    const localOk = writeLocalBackup(JSON.stringify(state), currentGraphKey);
+    pendingFlushArgs = { gen: graphGeneration, graphKey: currentGraphKey, localOk };
     if (pendingFlushTimer) clearTimeout(pendingFlushTimer);
     pendingFlushTimer = setTimeout(startFlush, SAVE_DEBOUNCE_MS);
-    return Promise.resolve();
+    return Promise.resolve({ localBackupOk: localOk });
   }
 
-  // Forces any pending debounced write to disk now (e.g. before unload).
+  // Forces any pending debounced write to disk now (e.g. before unload or after import).
   function flush() {
-    return Promise.resolve(startFlush()).catch(() => {});
+    return Promise.resolve(startFlush()).catch(() => ({ ok: false, target: 'none', localBackupOk: false }));
   }
 
   function getState() {
@@ -975,8 +1046,51 @@
     };
   }
 
+  function countDataStats(dataObj) {
+    const topics = Array.isArray(dataObj && dataObj.topics) ? dataObj.topics : [];
+    const activeTopicsCount = topics.filter((t) => t.active).length;
+    const archivedTopicsCount = topics.length - activeTopicsCount;
+    const logs = (dataObj && dataObj.logs && typeof dataObj.logs === 'object') ? dataObj.logs : {};
+    const logDays = Object.keys(logs);
+    let logEntriesCount = 0;
+    logDays.forEach((dk) => {
+      const dayObj = logs[dk];
+      if (dayObj && typeof dayObj === 'object') {
+        logEntriesCount += Object.keys(dayObj).length;
+      }
+    });
+    return {
+      topicsCount: topics.length,
+      activeTopicsCount,
+      archivedTopicsCount,
+      logDaysCount: logDays.length,
+      logEntriesCount
+    };
+  }
+
   function exportJson() {
     return JSON.stringify(state, null, 2);
+  }
+
+  function previewImport(jsonText) {
+    let parsedRaw;
+    try {
+      parsedRaw = JSON.parse(String(jsonText || ''));
+    } catch (_) {
+      return { ok: false, error: 'Geçersiz JSON dosyası.' };
+    }
+    const validated = validateAndNormalizeData(parsedRaw, { strictImport: true });
+    if (!validated) {
+      return {
+        ok: false,
+        error: 'Eksik veya geçersiz yedek dosyası (version, settings, topics ve logs alanları zorunludur).'
+      };
+    }
+    return {
+      ok: true,
+      incoming: countDataStats(validated),
+      current: countDataStats(state)
+    };
   }
 
   function importJson(jsonText) {
@@ -986,13 +1100,16 @@
     } catch (_) {
       return { ok: false, error: 'Geçersiz JSON dosyası.' };
     }
-    const validated = validateAndNormalizeData(parsedRaw);
+    const validated = validateAndNormalizeData(parsedRaw, { strictImport: true });
     if (!validated) {
-      return { ok: false, error: 'JSON yapısı Aero Daily Tracker formatıyla uyuşmuyor.' };
+      return {
+        ok: false,
+        error: 'Eksik veya geçersiz yedek dosyası (version, settings, topics ve logs alanları zorunludur).'
+      };
     }
     state = validated;
     normalizeOrders();
-    return { ok: true, topicsCount: state.topics.length };
+    return { ok: true, ...countDataStats(state) };
   }
 
   global.AeroStore = {
@@ -1014,6 +1131,8 @@
     load,
     save,
     flush,
+    onPersistStatus,
+    getLastPersistStatus,
     getState,
     getSettings,
     updateSettings,
@@ -1036,6 +1155,7 @@
     getTopicTotals,
     getTopicStats,
     exportJson,
+    previewImport,
     importJson
   };
 })(typeof window !== 'undefined' ? window : globalThis);
